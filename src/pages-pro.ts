@@ -1,5 +1,5 @@
 import { layout } from "./ui";
-import { themeFromRestaurant, esc, price } from "./design";
+import { themeFromRestaurant, esc } from "./design";
 
 const J = (v: any) => JSON.stringify(v).replace(/</g, "\\u003c");
 
@@ -55,14 +55,10 @@ const PRO_CSS = `
   .pro-title-bar p{color:var(--muted);font-size:15px}
 `;
 
-// ============================================================
-// DASHBOARD
-// ============================================================
 export function dashboardPage(r: any, cfg: any, stats: any): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
   const st = stats || {};
-
   const body = `
     <style>${PRO_CSS}</style>
     ${adminNav("dashboard", s)}
@@ -90,18 +86,12 @@ export function dashboardPage(r: any, cfg: any, stats: any): string {
         </p>
       </div>
     </section>`;
-
   return layout({ title: "Dashboard · " + r.name, r, cfg, theme: t, slug: s, body });
 }
 
-// ============================================================
-// GESTION MENU (lecture + liens vers fiche produit publique)
-// ============================================================
 export function proMenuPage(r: any, cfg: any, products: any[]): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
-  const cur = cfg.currency || "XOF";
-
   const rows = products.map((p: any) => `
     <tr>
       <td style="font-weight:600">${esc(p.name)}</td>
@@ -109,7 +99,6 @@ export function proMenuPage(r: any, cfg: any, products: any[]): string {
       <td class="center"><span class="badge ${p.is_available ? "badge-gold" : ""}">${p.is_available ? "Actif" : "Inactif"}</span></td>
       <td class="right"><a href="/${s}/menu/${esc(p.slug)}" class="btn btn-sm">Voir</a></td>
     </tr>`).join("");
-
   const body = `
     <style>${PRO_CSS}</style>
     ${adminNav("menu", s)}
@@ -121,55 +110,38 @@ export function proMenuPage(r: any, cfg: any, products: any[]): string {
         </div>
         <div class="card"><div class="card-body" style="padding:0">
           <table class="data-table">
-            <thead>
-              <tr>
-                <th>Nom</th>
-                <th class="right">Prix</th>
-                <th class="center">Statut</th>
-                <th class="right"></th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows || `<tr><td colspan="4" class="empty-state"><h3>Aucun produit</h3><p>Votre carte est vide pour le moment.</p></td></tr>`}
-            </tbody>
+            <thead><tr><th>Nom</th><th class="right">Prix</th><th class="center">Statut</th><th class="right"></th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="4" class="empty-state"><h3>Aucun produit</h3><p>Votre carte est vide pour le moment.</p></td></tr>`}</tbody>
           </table>
         </div></div>
         <div class="alert alert-info" style="margin-top:24px">
-          <strong>Édition complète</strong> (créer / modifier / supprimer un produit) : disponible au Stade 2 avec l'authentification.
+          <strong>Édition complète</strong> (créer / modifier / supprimer) : disponible au Stade 2 avec l'authentification.
         </div>
       </div>
     </section>`;
-
   return layout({ title: "Menu · " + r.name, r, cfg, theme: t, slug: s, body });
 }
 
-// ============================================================
-// COMMANDES (liste + filtres visuels)
-// ============================================================
 export function proOrdersPage(r: any, cfg: any, orders: any[]): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
-
-  const statusLabels: any = {
+  const labels: any = {
     received: "Reçue", accepted: "Acceptée", preparing: "En préparation",
     ready: "Prête", delivering: "En livraison", served: "Servie",
     completed: "Terminée", cancelled: "Annulée",
   };
-  const statusColors: any = {
+  const colors: any = {
     received: "badge", accepted: "badge badge-gold", preparing: "badge badge-coral",
-    ready: "badge badge-gold", serving: "badge", delivering: "badge",
-    served: "badge", completed: "badge", cancelled: "badge",
+    ready: "badge badge-gold", served: "badge", completed: "badge", cancelled: "badge",
   };
-
   const rows = orders.map((o: any) => `
     <tr class="order-row" data-status="${esc(o.status)}">
       <td><strong style="font-family:'Playfair Display',serif">${esc(o.reference)}</strong></td>
       <td>${esc(o.customer_name)}</td>
       <td class="right">${Number(o.total).toLocaleString("fr-FR")} FCFA</td>
-      <td class="center"><span class="${statusColors[o.status] || "badge"}">${esc(statusLabels[o.status] || o.status)}</span></td>
+      <td class="center"><span class="${colors[o.status] || "badge"}">${esc(labels[o.status] || o.status)}</span></td>
       <td class="right" style="font-size:12px;color:var(--muted)">${new Date(o.created_at).toLocaleString("fr-FR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</td>
     </tr>`).join("");
-
   const body = `
     <style>
       ${PRO_CSS}
@@ -191,28 +163,17 @@ export function proOrdersPage(r: any, cfg: any, orders: any[]): string {
           <button class="fchip" data-status="accepted">Acceptées</button>
           <button class="fchip" data-status="preparing">En préparation</button>
           <button class="fchip" data-status="ready">Prêtes</button>
-          <button class="fchip" data-status="completed">Terminées</button>
+          <button class="fchip" data-status="served">Servies</button>
           <button class="fchip" data-status="cancelled">Annulées</button>
         </div>
         <div class="card"><div class="card-body" style="padding:0">
           <table class="data-table" id="orders-table">
-            <thead>
-              <tr>
-                <th>Réf</th>
-                <th>Client</th>
-                <th class="right">Total</th>
-                <th class="center">Statut</th>
-                <th class="right">Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows || `<tr><td colspan="5" class="empty-state"><h3>Aucune commande</h3><p>Les nouvelles commandes apparaîtront ici.</p></td></tr>`}
-            </tbody>
+            <thead><tr><th>Réf</th><th>Client</th><th class="right">Total</th><th class="center">Statut</th><th class="right">Date</th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="5" class="empty-state"><h3>Aucune commande</h3><p>Les nouvelles commandes apparaîtront ici.</p></td></tr>`}</tbody>
           </table>
         </div></div>
       </div>
     </section>`;
-
   const script = `(function(){
     var chips=document.querySelectorAll('.fchip');
     var rows=document.querySelectorAll('.order-row');
@@ -220,38 +181,41 @@ export function proOrdersPage(r: any, cfg: any, orders: any[]): string {
       chips.forEach(function(x){x.classList.remove('active');});
       c.classList.add('active');
       var st=c.dataset.status||'';
-      rows.forEach(function(r){
-        r.style.display=(!st||r.dataset.status===st)?'':'none';
-      });
+      rows.forEach(function(r){r.style.display=(!st||r.dataset.status===st)?'':'none';});
     });});
   })();`;
-
   return layout({ title: "Commandes · " + r.name, r, cfg, theme: t, slug: s, body, script });
 }
 
-// ============================================================
-// CUISINE (3 colonnes + actions changement de statut)
-// ============================================================
 export function kitchenPage(r: any, cfg: any, orders: any[]): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
-
   const typeLabel = (tp: string) =>
     tp === "dine_in" ? "Sur place" : tp === "takeaway" ? "À emporter" : "Livraison";
 
-  const col = (status: string, title: string, nextStatus: string | null, actionLabel: string) => {
+  const col = (
+    statuses: string[],
+    title: string,
+    nextMap: Record<string, { status: string; label: string }>
+  ) => {
     const cards = orders
-      .filter((o: any) => o.status === status)
-      .map((o: any) => `
-        <div class="order-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-            <div class="ref">${esc(o.reference)}</div>
-            <div class="time">${new Date(o.created_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>
-          </div>
-          <div class="items">${esc(o.customer_name)} · ${esc(typeLabel(o.order_type))}</div>
-          <div class="total">${Number(o.total).toLocaleString("fr-FR")} FCFA</div>
-          ${nextStatus ? `<button class="btn btn-sm" onclick="changeStatus('${esc(o.reference)}','${nextStatus}')">${actionLabel}</button>` : ""}
-        </div>`)
+      .filter((o: any) => statuses.includes(o.status))
+      .map((o: any) => {
+        const next = nextMap[o.status];
+        const btn = next
+          ? `<button class="btn btn-sm" onclick="changeStatus('${esc(o.reference)}','${next.status}')">${next.label}</button>`
+          : "";
+        return `
+          <div class="order-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <div class="ref">${esc(o.reference)}</div>
+              <div class="time">${new Date(o.created_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>
+            </div>
+            <div class="items">${esc(o.customer_name)} · ${esc(typeLabel(o.order_type))}</div>
+            <div class="total">${Number(o.total).toLocaleString("fr-FR")} FCFA</div>
+            ${btn}
+          </div>`;
+      })
       .join("");
     return `<div class="kitchen-col"><h3>${title}</h3>${cards || '<p class="text-center muted" style="font-size:13px;padding:20px 0">Aucune commande</p>'}</div>`;
   };
@@ -266,21 +230,23 @@ export function kitchenPage(r: any, cfg: any, orders: any[]): string {
           <p>Commandes en temps réel · Actualisation automatique toutes les 20 secondes</p>
         </div>
         <div class="kitchen-grid">
-          ${col("accepted", "À faire", "preparing", "Démarrer préparation")}
-          ${col("preparing", "En cours", "ready", "Marquer prête")}
-          ${col("ready", "Prêtes", null, "")}
+          ${col(
+            ["received", "accepted"],
+            "À faire",
+            {
+              received: { status: "accepted", label: "Accepter" },
+              accepted: { status: "preparing", label: "Démarrer" },
+            }
+          )}
+          ${col(["preparing"], "En cours", { preparing: { status: "ready", label: "Marquer prête" } })}
+          ${col(["ready"], "Prêtes", {})}
         </div>
       </div>
     </section>`;
-
   const script = `(function(){
     window.changeStatus=async function(ref,status){
       try{
-        var res=await fetch('/api/orders/status',{
-          method:'POST',
-          headers:{'content-type':'application/json'},
-          body:JSON.stringify({restaurant_slug:${J(s)},reference:ref,status:status})
-        });
+        var res=await fetch('/api/orders/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({restaurant_slug:${J(s)},reference:ref,status:status})});
         var d=await res.json();
         if(d.ok){location.reload();}
         else{alert('Erreur : '+(d.error||'inconnue'));}
@@ -288,17 +254,12 @@ export function kitchenPage(r: any, cfg: any, orders: any[]): string {
     };
     setTimeout(function(){location.reload();},20000);
   })();`;
-
   return layout({ title: "Cuisine · " + r.name, r, cfg, theme: t, slug: s, body, script });
 }
 
-// ============================================================
-// SERVICE (commandes prêtes + bouton "Servie")
-// ============================================================
 export function servicePage(r: any, cfg: any, orders: any[]): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
-
   const typeLabel = (tp: string) =>
     tp === "dine_in" ? "Sur place" : tp === "takeaway" ? "À emporter" : "Livraison";
 
@@ -328,15 +289,10 @@ export function servicePage(r: any, cfg: any, orders: any[]): string {
           : `<div class="card"><div class="card-body"><div class="empty-state"><h3>Aucune commande prête</h3><p>Les commandes marquées "Prêtes" par la cuisine apparaîtront ici.</p></div></div></div>`}
       </div>
     </section>`;
-
   const script = `(function(){
     window.markServed=async function(ref){
       try{
-        var res=await fetch('/api/orders/status',{
-          method:'POST',
-          headers:{'content-type':'application/json'},
-          body:JSON.stringify({restaurant_slug:${J(s)},reference:ref,status:'served'})
-        });
+        var res=await fetch('/api/orders/status',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({restaurant_slug:${J(s)},reference:ref,status:'served'})});
         var d=await res.json();
         if(d.ok){location.reload();}
         else{alert('Erreur : '+(d.error||'inconnue'));}
@@ -344,6 +300,5 @@ export function servicePage(r: any, cfg: any, orders: any[]): string {
     };
     setTimeout(function(){location.reload();},30000);
   })();`;
-
   return layout({ title: "Service · " + r.name, r, cfg, theme: t, slug: s, body, script });
 }
