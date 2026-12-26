@@ -1,95 +1,107 @@
-import { connectDb, withTenantDb } from "./db";
-import type { Env } from "./db";
+import { Env, bundle, featured, menu, product, allProducts, orders, order, stats } from "./db";
+import {
+  homePage, menuPage, productPage, cartPage, checkoutPage,
+  trackingPage, contactPage, reservationPage, notFound,
+} from "./pages-public";
+import { dashboardPage, proMenuPage, proOrdersPage, kitchenPage, servicePage } from "./pages-pro";
+import { densoAdminPage } from "./denso-admin";
+import { json, health, rlsTest, createOrderApi, createResApi, updateOrderStatusApi } from "./api";
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
-async function handleHealth(env: Env): Promise<Response> {
-  const client = await connectDb(env);
-  try {
-    const r = await client.query(
-      "SELECT now() AS now, current_user AS db_user"
-    );
-    return json({
-      ok: true,
-      environment: env.ENVIRONMENT,
-      db: r.rows[0],
-    });
-  } catch (e) {
-    return json({ ok: false, error: String(e) }, 500);
-  } finally {
-    await client.end().catch(() => {});
-  }
-}
-
-async function handleDemoRestaurant(env: Env): Promise<Response> {
-  try {
-    const data = await withTenantDb(
-      env,
-      env.DEMO_RESTAURANT_ID,
-      async (client) => {
-        const restaurant = await client.query(
-          "SELECT id, slug, name, plan, status FROM restaurants WHERE id = current_restaurant_id()"
-        );
-        const config = await client.query(
-          "SELECT description, phone, city, country, currency FROM restaurant_configs"
-        );
-        const products = await client.query(
-          "SELECT id, name, slug, base_price FROM products ORDER BY display_order"
-        );
-        return {
-          restaurant: restaurant.rows[0] ?? null,
-          config: config.rows[0] ?? null,
-          products: products.rows,
-        };
-      }
-    );
-    return json({ ok: true, ...data });
-  } catch (e) {
-    return json({ ok: false, error: String(e) }, 500);
-  }
-}
-
-async function handleRlsTest(env: Env): Promise<Response> {
-  const client = await connectDb(env);
-  try {
-    const r = await client.query(
-      "SELECT count(*)::int AS nb FROM products"
-    );
-    const u = await client.query("SELECT current_user");
-    return json({
-      ok: true,
-      note: "Sans contexte restaurant, RLS doit renvoyer 0",
-      products_visible: r.rows[0].nb,
-      db_user: u.rows[0].current_user,
-    });
-  } catch (e) {
-    return json({ ok: false, error: String(e) }, 500);
-  } finally {
-    await client.end().catch(() => {});
-  }
-}
+const H = (html: string, status = 200): Response =>
+  new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const path = new URL(request.url).pathname;
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const m = req.method;
 
-    if (path === "/api/health") return handleHealth(env);
-    if (path === "/api/restaurant/demo") return handleDemoRestaurant(env);
-    if (path === "/api/rls-test") return handleRlsTest(env);
+    try {
+      // ---------- API ----------
+      if (path === "/api/health") return await health(env);
+      if (path === "/api/rls-test") return await rlsTest(env);
+      if (path === "/api/orders" && m === "POST") return await createOrderApi(env, await req.json());
+      if (path === "/api/orders/status" && m === "POST") return await updateOrderStatusApi(env, await req.json());
+      if (path === "/api/reservations" && m === "POST") return await createResApi(env, await req.json());
+      if (path.startsWith("/api/")) return json({ ok: false, error: "unknown_endpoint" }, 404);
 
-    return json({
-      ok: true,
-      service: "denso-restaurant-engine-2v",
-      routes: [
-        "/api/health",
-        "/api/restaurant/demo",
-        "/api/rls-test",
-      ],
-    });
+      // ---------- Pages spéciales ----------
+      if (path === "/denso") return H(densoAdminPage());
+      if (path === "/" || path === "") return Response.redirect(url.origin + "/demo", 302);
+
+      // ---------- Pages restaurant ----------
+      const parts = path.split("/").filter(Boolean);
+      if (!parts.length) return H(notFound(), 404);
+
+      const slug = parts[0];
+      const b = await bundle(env, slug);
+      if (!b || !b.restaurant) return H(notFound(), 404);
+      const { restaurant: r, config: cfg } = b;
+
+      // /<slug>
+      if (parts.length === 1) {
+        return H(homePage(r, cfg, await featured(env, slug)));
+      }
+
+      // /<slug>/menu
+      if (parts[1] === "menu" && parts.length === 2) {
+        const d = await menu(env, slug);
+        return H(menuPage(r, cfg, d.categories, d.products));
+      }
+
+      // /<slug>/menu/<productSlug>
+      if (parts[1] === "menu" && parts[2]) {
+        const d = await product(env, slug, parts[2]);
+        if (!d.product) return H(notFound(), 404);
+        return H(productPage(r, cfg, d.product, d.options, d.extras));
+      }
+
+      // /<slug>/panier
+      if (parts[1] === "panier") return H(cartPage(r, cfg));
+
+      // /<slug>/commande
+      if (parts[1] === "commande") return H(checkoutPage(r, cfg));
+
+      // /<slug>/suivi/<ref>
+      if (parts[1] === "suivi" && parts[2]) {
+        const o = await order(env, slug, parts[2]);
+        return H(trackingPage(r, cfg, o));
+      }
+
+      // /<slug>/contact
+      if (parts[1] === "contact") return H(contactPage(r, cfg));
+
+      // /<slug>/reservation
+      if (parts[1] === "reservation") return H(reservationPage(r, cfg));
+
+      // /<slug>/proprietaire
+      if (parts[1] === "proprietaire" && parts.length === 2) {
+        return H(dashboardPage(r, cfg, await stats(env, slug)));
+      }
+
+      // /<slug>/proprietaire/menu
+      if (parts[1] === "proprietaire" && parts[2] === "menu") {
+        return H(proMenuPage(r, cfg, await allProducts(env, slug)));
+      }
+
+      // /<slug>/proprietaire/commandes
+      if (parts[1] === "proprietaire" && parts[2] === "commandes") {
+        return H(proOrdersPage(r, cfg, await orders(env, slug)));
+      }
+
+      // /<slug>/cuisine
+      if (parts[1] === "cuisine") {
+        return H(kitchenPage(r, cfg, await orders(env, slug)));
+      }
+
+      // /<slug>/service
+      if (parts[1] === "service") {
+        return H(servicePage(r, cfg, await orders(env, slug)));
+      }
+
+      return H(notFound(), 404);
+    } catch (e: any) {
+      return json({ ok: false, error: String(e.message || e) }, 500);
+    }
   },
 };
