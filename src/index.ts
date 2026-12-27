@@ -1,16 +1,18 @@
-import { Env, bundle, featured, menu, product, allProducts, orders, order, stats, rid } from "./db";
+import { Env, bundle, featured, menu, product, orders, order, stats, rid } from "./db";
 import {
-  homePage, menuPage, productPage, cartPage, checkoutPage,
+  homePage, menuPage, productPage, cartPage,
   trackingPage, contactPage, reservationPage, notFound,
 } from "./pages-public";
-import { dashboardPage, proMenuPage, proOrdersPage, kitchenPage, servicePage } from "./pages-pro";
+import { dashboardPage, proOrdersPage, kitchenPage, servicePage } from "./pages-pro";
 import { densoAdminPage } from "./denso-admin";
 import { json, health, rlsTest, createOrderApi, createResApi, updateOrderStatusApi } from "./api";
 import {
   getSessionUser, getAccess, loginUser, logoutSession,
-  buildSessionCookie, clearSessionCookie, safeRedirect,
+  buildSessionCookie, clearSessionCookie, safeRedirect, parseCookies,
 } from "./auth";
 import { loginPage } from "./pages-login";
+import { checkoutPage } from "./page-checkout";
+import { proMenuAdmin, saveProduct } from "./pro-menu";
 
 // Statuts que chaque métier a le droit de demander
 const KITCHEN_STATUSES = ["accepted", "preparing", "ready"];
@@ -43,7 +45,7 @@ function isPrivatePath(path: string): boolean {
   return (
     path === "/login" || path === "/logout" || path === "/denso" ||
     path.startsWith("/api/") ||
-    ["proprietaire", "cuisine", "service", "suivi"].includes(parts[1] || "")
+    ["proprietaire", "cuisine", "service", "suivi", "commande"].includes(parts[1] || "")
   );
 }
 
@@ -145,7 +147,13 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
   if (parts[1] === "menu" && parts.length === 2) {
     const d = await menu(env, slug);
-    return H(menuPage(r, cfg, d.categories, d.products));
+    const res = H(menuPage(r, cfg, d.categories, d.products));
+    // Le QR code ouvre /menu?table=N : on retient la table pendant 3 heures
+    const table = url.searchParams.get("table") || "";
+    if (/^[0-9]{1,3}$/.test(table)) {
+      res.headers.append("set-cookie", `denso_table=${table}; Path=/${r.slug}; Max-Age=10800; HttpOnly; Secure; SameSite=Lax`);
+    }
+    return res;
   }
 
   if (parts[1] === "menu" && parts[2]) {
@@ -155,7 +163,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
   }
 
   if (parts[1] === "panier") return H(cartPage(r, cfg));
-  if (parts[1] === "commande") return H(checkoutPage(r, cfg));
+  if (parts[1] === "commande") return H(checkoutPage(r, cfg, parseCookies(req)["denso_table"]));
 
   if (parts[1] === "suivi" && parts[2]) {
     const o = await order(env, slug, parts[2]);
@@ -172,7 +180,13 @@ async function handle(req: Request, env: Env): Promise<Response> {
     const access = await getAccess(env, user.userId, b.id);
     if (!access.isOwner && !access.isDensoAdmin) return H(notFound(), 404);
     if (parts.length === 2) return H(dashboardPage(r, cfg, await stats(env, slug)));
-    if (parts[2] === "menu") return H(proMenuPage(r, cfg, await allProducts(env, slug)));
+    if (parts[2] === "menu") {
+      if (m === "POST") {
+        const result = await saveProduct(env, b.id, await req.formData());
+        return redirectTo(`/${r.slug}/proprietaire/menu?msg=${result}`);
+      }
+      return H(await proMenuAdmin(env, b.id, r, cfg, url.searchParams.get("msg")));
+    }
     if (parts[2] === "commandes") return H(proOrdersPage(r, cfg, await orders(env, slug)));
     return H(notFound(), 404);
   }
