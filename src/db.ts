@@ -106,7 +106,21 @@ export async function orders(env: Env, slug: string) {
   if (!id) return [];
   return await withDb(env, id, async (c) =>
     (await c.query(
-      "SELECT id,reference,customer_name,order_type,status,total,created_at FROM orders ORDER BY created_at DESC LIMIT 50"
+      `SELECT o.id, o.reference, o.customer_name, o.customer_phone, o.order_type,
+              o.status, o.total, o.created_at, o.customer_note,
+        COALESCE(
+          (SELECT json_agg(json_build_object(
+            'name', oi.product_name,
+            'quantity', oi.quantity,
+            'unit_price', oi.unit_price,
+            'special_instructions', oi.special_instructions
+          ) ORDER BY oi.id)
+          FROM order_items oi WHERE oi.order_id = o.id),
+          '[]'::json
+        ) AS items
+      FROM orders o
+      ORDER BY o.created_at DESC
+      LIMIT 50`
     )).rows
   );
 }
@@ -129,7 +143,6 @@ export async function stats(env: Env, slug: string) {
   );
 }
 
-// ---- Server-side price validation: recalculated from DB, never trusts client ----
 export async function createOrder(env: Env, slug: string, b: any) {
   const id = await rid(env, slug);
   if (!id) throw new Error("restaurant_not_found");
@@ -139,7 +152,6 @@ export async function createOrder(env: Env, slug: string, b: any) {
   const ref = "CMD-" + Date.now().toString(36).toUpperCase();
 
   return await withDb(env, id, async (c) => {
-    // Fetch official prices from DB
     const productIds: string[] = items.map((i: any) => i.product_id || i.id).filter(Boolean);
     let official: any[] = [];
     if (productIds.length) {
@@ -155,7 +167,6 @@ export async function createOrder(env: Env, slug: string, b: any) {
     for (const it of items) {
       const pid = it.product_id || it.id;
       const found = official.find((o) => o.id === pid);
-      // Price MUST come from DB. If not found, skip the item (don't trust client).
       if (!found) continue;
       const qty = Math.max(1, Math.min(99, Number(it.qty) || 1));
       const unit = Number(found.base_price);
