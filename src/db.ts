@@ -173,6 +173,10 @@ export async function createOrder(env: Env, slug: string, b: any) {
   const lines = items.map((i) => ({
     pid: String(i?.product_id || i?.id || "").toLowerCase(),
     qty: Math.max(1, Math.min(99, Math.floor(Number(i?.qty ?? i?.quantity) || 1))),
+    chosen: [...new Set<string>(
+      (Array.isArray(i?.options) ? i.options.slice(0, 40) : []).map((x: unknown) => String(x).toLowerCase())
+    )],
+    note: clean(i?.note, 300),
   }));
   if (lines.some((l) => !UUID_RE.test(l.pid))) throw new Error("invalid_item");
 
@@ -182,14 +186,50 @@ export async function createOrder(env: Env, slug: string, b: any) {
       [lines.map((l) => l.pid)]
     )).rows;
 
+    // Prix des options et suppléments : lus dans la base, jamais dans le navigateur
+    const ids = [lines.map((l) => l.pid)];
+    const values = (await c.query(
+      "SELECT v.id,v.label AS name,v.price_delta AS price,po.id AS option_id,po.product_id FROM product_option_values v JOIN product_options po ON po.id=v.option_id WHERE po.product_id = ANY($1::uuid[])",
+      ids
+    )).rows;
+    const required = (await c.query(
+      "SELECT id,product_id FROM product_options WHERE is_required=true AND product_id = ANY($1::uuid[])",
+      ids
+    )).rows;
+    const extras = (await c.query(
+      "SELECT id,name,price,product_id FROM product_extras WHERE product_id = ANY($1::uuid[])",
+      ids
+    )).rows;
+
     let subtotal = 0;
     const finalized = lines.map((l) => {
       const found = official.find((o) => o.id === l.pid);
       // On refuse toute la commande au lieu d'oublier un plat en silence
       if (!found) throw new Error("item_unavailable");
-      const unit = Number(found.base_price);
+
+      const usedGroups = new Set<string>();
+      const labels: string[] = [];
+      let unit = Number(found.base_price);
+      for (const choice of l.chosen) {
+        const value = values.find((v) => v.id === choice && v.product_id === found.id);
+        const extra = extras.find((e) => e.id === choice && e.product_id === found.id);
+        const picked = value || extra;
+        if (!picked) throw new Error("invalid_option");
+        if (value) {
+          if (usedGroups.has(value.option_id)) throw new Error("invalid_option");
+          usedGroups.add(value.option_id);
+        }
+        unit += Number(picked.price) || 0;
+        labels.push(picked.name);
+      }
+      if (required.some((r) => r.product_id === found.id && !usedGroups.has(r.id))) {
+        throw new Error("missing_required_option");
+      }
+
       subtotal += unit * l.qty;
-      return { pid: found.id, name: found.name, unit, qty: l.qty };
+      // La cuisine lit ce champ
+      const details = [labels.join(", "), l.note].filter(Boolean).join(" | ").slice(0, 400) || null;
+      return { pid: found.id, name: found.name, base: Number(found.base_price), unit, qty: l.qty, details };
     });
 
     const o = await c.query(
@@ -208,8 +248,8 @@ export async function createOrder(env: Env, slug: string, b: any) {
     const oid = o.rows[0].id;
     for (const f of finalized) {
       await c.query(
-        "INSERT INTO order_items (restaurant_id,order_id,product_id,product_name,base_price,quantity,unit_price,line_total) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        [id, oid, f.pid, f.name, f.unit, f.qty, f.unit, f.unit * f.qty]
+        "INSERT INTO order_items (restaurant_id,order_id,product_id,product_name,base_price,quantity,unit_price,line_total,special_instructions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        [id, oid, f.pid, f.name, f.base, f.qty, f.unit, f.unit * f.qty, f.details]
       );
     }
     return o.rows[0];
