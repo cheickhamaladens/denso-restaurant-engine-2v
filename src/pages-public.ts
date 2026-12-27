@@ -382,7 +382,7 @@ export function checkoutPage(r: any, cfg: any): string {
         order_type:fd.get('t'),
         delivery_address:fd.get('a'),
         customer_note:fd.get('no'),
-        items:cart.map(function(it){return {product_id:it.id,name:it.name,price:it.price,qty:it.qty};})
+                items:cart.map(function(it){return {product_id:it.id,qty:it.qty,options:it.options||[],note:it.note||''};})
       };
       try{
         var res=await fetch('/api/orders',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
