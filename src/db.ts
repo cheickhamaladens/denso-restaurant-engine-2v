@@ -164,7 +164,10 @@ export async function createOrder(env: Env, slug: string, b: any) {
   if (items.length > 50) throw new Error("too_many_items");
 
   const type = ["dine_in", "takeaway", "delivery"].includes(b.order_type) ? b.order_type : "dine_in";
-  const name = clean(b.customer_name, 120);
+  // Commande à table (QR code) : le numéro de table remplace le nom
+  const tableText = String(b.table_number ?? "");
+  const table = type === "dine_in" && /^[0-9]{1,3}$/.test(tableText) ? Number(tableText) : 0;
+  const name = table ? "Table " + table : clean(b.customer_name, 120);
   const phone = clean(b.customer_phone, 40);
   const address = clean(b.delivery_address, 400);
   if (type !== "dine_in" && (!name || !phone)) throw new Error("missing_contact");
