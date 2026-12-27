@@ -5,6 +5,8 @@ export interface Env {
   ENVIRONMENT: string;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function conn(env: Env): Promise<Client> {
   const c = new Client({ connectionString: env.HYPERDRIVE.connectionString });
   await c.connect();
@@ -78,7 +80,10 @@ export async function product(env: Env, slug: string, ps: string) {
   const id = await rid(env, slug);
   if (!id) return { product: null, options: [], extras: [] };
   return await withDb(env, id, async (c) => {
-    const p = await c.query("SELECT * FROM products WHERE slug=$1 LIMIT 1", [ps]);
+    const p = await c.query(
+      "SELECT * FROM products WHERE slug=$1 AND is_available=true AND is_archived=false LIMIT 1",
+      [ps]
+    );
     if (!p.rows.length) return { product: null, options: [], extras: [] };
     const prod = p.rows[0];
     const opts = await c.query(
@@ -143,55 +148,60 @@ export async function stats(env: Env, slug: string) {
   );
 }
 
+// Référence impossible à deviner (la page de suivi est publique)
+function newReference(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(5));
+  return "CMD-" + Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+const clean = (v: unknown, max: number): string => String(v ?? "").trim().slice(0, max);
+
 export async function createOrder(env: Env, slug: string, b: any) {
   const id = await rid(env, slug);
   if (!id) throw new Error("restaurant_not_found");
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items: any[] = Array.isArray(b.items) ? b.items : [];
   if (!items.length) throw new Error("empty_order");
+  if (items.length > 50) throw new Error("too_many_items");
 
-  const ref = "CMD-" + Date.now().toString(36).toUpperCase();
+  const type = ["dine_in", "takeaway", "delivery"].includes(b.order_type) ? b.order_type : "dine_in";
+  const name = clean(b.customer_name, 120);
+  const phone = clean(b.customer_phone, 40);
+  const address = clean(b.delivery_address, 400);
+  if (type !== "dine_in" && (!name || !phone)) throw new Error("missing_contact");
+  if (type === "delivery" && !address) throw new Error("missing_address");
+
+  const lines = items.map((i) => ({
+    pid: String(i?.product_id || i?.id || "").toLowerCase(),
+    qty: Math.max(1, Math.min(99, Math.floor(Number(i?.qty ?? i?.quantity) || 1))),
+  }));
+  if (lines.some((l) => !UUID_RE.test(l.pid))) throw new Error("invalid_item");
 
   return await withDb(env, id, async (c) => {
-    const productIds: string[] = items.map((i: any) => i.product_id || i.id).filter(Boolean);
-    let official: any[] = [];
-    if (productIds.length) {
-      const q = await c.query(
-        "SELECT id,name,base_price FROM products WHERE id = ANY($1::uuid[]) AND is_available=true AND is_archived=false",
-        [productIds]
-      );
-      official = q.rows;
-    }
+    const official = (await c.query(
+      "SELECT id,name,base_price FROM products WHERE id = ANY($1::uuid[]) AND is_available=true AND is_archived=false",
+      [lines.map((l) => l.pid)]
+    )).rows;
 
     let subtotal = 0;
-    const finalized: any[] = [];
-    for (const it of items) {
-      const pid = it.product_id || it.id;
-      const found = official.find((o) => o.id === pid);
-      if (!found) continue;
-      const qty = Math.max(1, Math.min(99, Number(it.qty) || 1));
+    const finalized = lines.map((l) => {
+      const found = official.find((o) => o.id === l.pid);
+      // On refuse toute la commande au lieu d'oublier un plat en silence
+      if (!found) throw new Error("item_unavailable");
       const unit = Number(found.base_price);
-      subtotal += unit * qty;
-      finalized.push({
-        product_id: found.id,
-        product_name: found.name,
-        base_price: unit,
-        unit_price: unit,
-        quantity: qty,
-        line_total: unit * qty,
-      });
-    }
-    if (!finalized.length) throw new Error("no_valid_items");
+      subtotal += unit * l.qty;
+      return { pid: found.id, name: found.name, unit, qty: l.qty };
+    });
 
     const o = await c.query(
       "INSERT INTO orders (restaurant_id,reference,customer_name,customer_phone,order_type,delivery_address,customer_note,status,subtotal,total) VALUES ($1,$2,$3,$4,$5,$6,$7,'received',$8,$8) RETURNING id,reference,total",
       [
         id,
-        ref,
-        String(b.customer_name || "").slice(0, 120),
-        String(b.customer_phone || "").slice(0, 40),
-        ["dine_in", "takeaway", "delivery"].includes(b.order_type) ? b.order_type : "dine_in",
-        b.delivery_address ? String(b.delivery_address).slice(0, 400) : null,
-        b.customer_note ? String(b.customer_note).slice(0, 400) : null,
+        newReference(),
+        name,
+        phone,
+        type,
+        type === "delivery" ? address : null,
+        clean(b.customer_note, 400) || null,
         subtotal,
       ]
     );
@@ -199,7 +209,7 @@ export async function createOrder(env: Env, slug: string, b: any) {
     for (const f of finalized) {
       await c.query(
         "INSERT INTO order_items (restaurant_id,order_id,product_id,product_name,base_price,quantity,unit_price,line_total) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        [id, oid, f.product_id, f.product_name, f.base_price, f.quantity, f.unit_price, f.line_total]
+        [id, oid, f.pid, f.name, f.unit, f.qty, f.unit, f.unit * f.qty]
       );
     }
     return o.rows[0];
@@ -210,20 +220,24 @@ export async function createRes(env: Env, slug: string, b: any) {
   const id = await rid(env, slug);
   if (!id) throw new Error("restaurant_not_found");
   const ps = Number(b.party_size);
-  if (!ps || ps < 1 || ps > 50) throw new Error("invalid_party_size");
-  if (!b.reservation_date || !b.reservation_time) throw new Error("missing_datetime");
+  if (!Number.isInteger(ps) || ps < 1 || ps > 50) throw new Error("invalid_party_size");
+
+  const date = clean(b.reservation_date, 10);
+  const time = clean(b.reservation_time, 8);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(time)) {
+    throw new Error("missing_datetime");
+  }
+  // Bamako est à l'heure UTC
+  if (date < new Date().toISOString().slice(0, 10)) throw new Error("date_in_past");
+
+  const name = clean(b.customer_name, 120);
+  const phone = clean(b.customer_phone, 40);
+  if (!name || !phone) throw new Error("missing_contact");
+
   return await withDb(env, id, async (c) =>
     (await c.query(
       "INSERT INTO reservations (restaurant_id,customer_name,customer_phone,party_size,reservation_date,reservation_time,customer_note,status) VALUES ($1,$2,$3,$4,$5,$6,$7,'pending') RETURNING id",
-      [
-        id,
-        String(b.customer_name || "").slice(0, 120),
-        String(b.customer_phone || "").slice(0, 40),
-        ps,
-        b.reservation_date,
-        b.reservation_time,
-        b.customer_note ? String(b.customer_note).slice(0, 400) : null,
-      ]
+      [id, name, phone, ps, date, time, clean(b.customer_note, 400) || null]
     )).rows[0]
   );
 }
