@@ -50,10 +50,34 @@ const PRO_CSS = `
   .order-card .total{font-family:'Playfair Display',serif;font-weight:700;color:var(--coral);font-size:15px;margin:8px 0}
   .order-card .time{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
   .order-card button{width:100%;margin-top:8px}
+  .order-items{margin:8px 0;padding:10px 12px;background:var(--paper);border-radius:8px;border:1px solid var(--border)}
+  .order-item{font-size:13px;line-height:1.5;padding:4px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
+  .order-item .qty{font-weight:700;color:var(--coral);font-family:'Playfair Display',serif;min-width:26px}
+  .order-item .nm{font-weight:600;color:var(--primary)}
+  .order-item .special{width:100%;font-size:11px;color:var(--coral);font-style:italic;padding-left:34px;margin-top:2px}
+  .order-note{margin:6px 0;padding:8px 10px;background:rgba(201,169,97,.08);border-radius:8px;font-size:12px;color:var(--primary)}
+  .order-note strong{color:var(--gold);text-transform:uppercase;font-size:10px;letter-spacing:.06em}
   .pro-title-bar{margin-bottom:32px}
   .pro-title-bar h1{margin-bottom:8px}
   .pro-title-bar p{color:var(--muted);font-size:15px}
 `;
+
+function itemsBlock(o: any): string {
+  const items = Array.isArray(o.items) ? o.items : [];
+  if (!items.length) return "";
+  return `<div class="order-items">${items.map((it: any) =>
+    `<div class="order-item">
+      <span class="qty">${Number(it.quantity) || 1}×</span>
+      <span class="nm">${esc(it.name || "")}</span>
+      ${it.special_instructions ? `<div class="special">⚠ ${esc(it.special_instructions)}</div>` : ""}
+    </div>`
+  ).join("")}</div>`;
+}
+
+function noteBlock(o: any): string {
+  if (!o.customer_note) return "";
+  return `<div class="order-note"><strong>Note client</strong><br>${esc(o.customer_note)}</div>`;
+}
 
 export function dashboardPage(r: any, cfg: any, stats: any): string {
   const t = themeFromRestaurant(r);
@@ -115,7 +139,7 @@ export function proMenuPage(r: any, cfg: any, products: any[]): string {
           </table>
         </div></div>
         <div class="alert alert-info" style="margin-top:24px">
-          <strong>Édition complète</strong> (créer / modifier / supprimer) : disponible au Stade 2 avec l'authentification.
+          <strong>Édition complète</strong> (créer / modifier / supprimer) : à venir.
         </div>
       </div>
     </section>`;
@@ -212,6 +236,8 @@ export function kitchenPage(r: any, cfg: any, orders: any[]): string {
               <div class="time">${new Date(o.created_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>
             </div>
             <div class="items">${esc(o.customer_name)} · ${esc(typeLabel(o.order_type))}</div>
+            ${itemsBlock(o)}
+            ${noteBlock(o)}
             <div class="total">${Number(o.total).toLocaleString("fr-FR")} FCFA</div>
             ${btn}
           </div>`;
@@ -271,6 +297,8 @@ export function servicePage(r: any, cfg: any, orders: any[]): string {
         <div class="time">${new Date(o.created_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>
       </div>
       <div class="items">${esc(o.customer_name)} · ${esc(typeLabel(o.order_type))}</div>
+      ${itemsBlock(o)}
+      ${noteBlock(o)}
       <div class="total">${Number(o.total).toLocaleString("fr-FR")} FCFA</div>
       <button class="btn btn-sm" onclick="markServed('${esc(o.reference)}')">Marquer comme servie</button>
     </div>`).join("");
