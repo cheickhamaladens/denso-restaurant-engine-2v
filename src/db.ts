@@ -91,7 +91,7 @@ export async function product(env: Env, slug: string, ps: string) {
       [prod.id]
     );
     const extras = await c.query(
-      "SELECT id,name,price,max_quantity FROM product_extras WHERE product_id=$1 ORDER BY display_order",
+      "SELECT id,name,price,max_quantity FROM product_extras WHERE product_id=$1 AND is_available=true ORDER BY display_order",
       [prod.id]
     );
     return { product: prod, options: opts.rows, extras: extras.rows };
@@ -200,7 +200,7 @@ export async function createOrder(env: Env, slug: string, b: any) {
       ids
     )).rows;
     const extras = (await c.query(
-      "SELECT id,name,price,product_id FROM product_extras WHERE product_id = ANY($1::uuid[])",
+      "SELECT id,name,price,product_id FROM product_extras WHERE is_available=true AND product_id = ANY($1::uuid[])",
       ids
     )).rows;
 
