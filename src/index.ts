@@ -13,6 +13,7 @@ import {
 import { loginPage } from "./pages-login";
 import { checkoutPage } from "./page-checkout";
 import { proMenuAdmin, saveProduct } from "./pro-menu";
+import { proReservations, saveReservation } from "./pro-reservations";
 
 // Statuts que chaque métier a le droit de demander
 const KITCHEN_STATUSES = ["accepted", "preparing", "ready"];
@@ -186,6 +187,13 @@ async function handle(req: Request, env: Env): Promise<Response> {
         return redirectTo(`/${r.slug}/proprietaire/menu?msg=${result}`);
       }
       return H(await proMenuAdmin(env, b.id, r, cfg, url.searchParams.get("msg")));
+    }
+    if (parts[2] === "reservations") {
+      if (m === "POST") {
+        const result = await saveReservation(env, b.id, await req.formData());
+        return redirectTo(`/${r.slug}/proprietaire/reservations?msg=${result}`);
+      }
+      return H(await proReservations(env, b.id, r, cfg, url.searchParams.get("msg")));
     }
     if (parts[2] === "commandes") return H(proOrdersPage(r, cfg, await orders(env, slug)));
     return H(notFound(), 404);
