@@ -11,9 +11,10 @@ import {
   buildSessionCookie, clearSessionCookie, safeRedirect, parseCookies,
 } from "./auth";
 import { loginPage } from "./pages-login";
-import { checkoutPage } from "./page-checkout";
-import { proMenuAdmin, saveProduct } from "./pro-menu";
-import { proReservations, saveReservation } from "./pro-reservations";
+import {
+  checkoutPage, proMenuAdmin, saveProduct, proReservations, saveReservation,
+  proCatalog, saveCatalog,
+} from "./features";
 
 // Statuts que chaque métier a le droit de demander
 const KITCHEN_STATUSES = ["accepted", "preparing", "ready"];
@@ -194,6 +195,13 @@ async function handle(req: Request, env: Env): Promise<Response> {
         return redirectTo(`/${r.slug}/proprietaire/reservations?msg=${result}`);
       }
       return H(await proReservations(env, b.id, r, cfg, url.searchParams.get("msg")));
+    }
+    if (parts[2] === "catalogue") {
+      if (m === "POST") {
+        const result = await saveCatalog(env, b.id, await req.formData());
+        return redirectTo(`/${r.slug}/proprietaire/catalogue?msg=${result}`);
+      }
+      return H(await proCatalog(env, b.id, r, cfg, url.searchParams.get("msg")));
     }
     if (parts[2] === "commandes") return H(proOrdersPage(r, cfg, await orders(env, slug)));
     return H(notFound(), 404);
