@@ -20,6 +20,10 @@ import {
 const KITCHEN_STATUSES = ["accepted", "preparing", "ready"];
 const SERVICE_STATUSES = ["served"];
 
+// Noms courts affichés dans l'adresse ; les anciens redirigent vers eux
+const SHORT = new Map([["proprietaire", "patron"], ["cuisine", "cuisinier"], ["service", "serveur"]]);
+const LONG = new Map(Array.from(SHORT, ([long, short]) => [short, long]));
+
 const H = (html: string, status = 200): Response =>
   new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 
@@ -47,7 +51,7 @@ function isPrivatePath(path: string): boolean {
   return (
     path === "/login" || path === "/logout" || path === "/denso" ||
     path.startsWith("/api/") ||
-    ["proprietaire", "cuisine", "service", "suivi", "commande", "t"].includes(parts[1] || "")
+    ["proprietaire", "patron", "cuisine", "cuisinier", "service", "serveur", "suivi", "commande", "t"].includes(parts[1] || "")
   );
 }
 
@@ -145,6 +149,12 @@ async function handle(req: Request, env: Env): Promise<Response> {
   if (!parts.length) return H(notFound(), 404);
 
   const slug = parts[0];
+  const short = SHORT.get(parts[1]);
+  if (short && m === "GET") {
+    return redirectTo("/" + [slug, short, ...parts.slice(2)].join("/") + url.search);
+  }
+  const long = LONG.get(parts[1]);
+  if (long) parts[1] = long;
   const b = await bundle(env, slug);
   if (!b || !b.restaurant) return H(notFound(), 404);
   const { restaurant: r, config: cfg } = b;
