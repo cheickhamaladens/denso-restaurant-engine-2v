@@ -332,6 +332,26 @@ export async function saveCatalog(env: Env, restaurantId: string, f: FormData): 
         [restaurantId, id, name, Number(price)]
       );
     }
+    if (action === "add-option") {
+      if (!name) return "name";
+      if (!(await c.query("SELECT id FROM products WHERE id=$1", [id])).rows.length) return "missing";
+      const required = f.get("required") === "1";
+      return done(
+        "INSERT INTO product_options (id,restaurant_id,product_id,name,is_required,min_select,max_select,display_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,1,(SELECT COALESCE(MAX(display_order),0)+1 FROM product_options))",
+        [restaurantId, id, name, required, required ? 1 : 0]
+      );
+    }
+    if (action === "add-value") {
+      const price = String(f.get("price") ?? "");
+      if (!name) return "name";
+      if (!/^[0-9]{1,7}$/.test(price)) return "price";
+      if (!(await c.query("SELECT id FROM product_options WHERE id=$1", [id])).rows.length) return "missing";
+      return done(
+        "INSERT INTO product_option_values (id,restaurant_id,option_id,label,price_delta,is_default,is_available,display_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,false,true,(SELECT COALESCE(MAX(display_order),0)+1 FROM product_option_values))",
+        [restaurantId, id, name, Number(price)]
+      );
+    }
+    if (action === "toggle-value") return done("UPDATE product_option_values SET is_available=NOT is_available WHERE id=$1", [id]);
     if (action === "toggle-extra") return done("UPDATE product_extras SET is_available=NOT is_available WHERE id=$1", [id]);
     return "missing";
   });
@@ -342,6 +362,8 @@ export async function proCatalog(env: Env, restaurantId: string, r: any, cfg: an
     categories: (await c.query("SELECT id,name,is_visible FROM categories WHERE is_archived=false ORDER BY display_order")).rows,
     products: (await c.query("SELECT id,name FROM products WHERE is_archived=false ORDER BY display_order,name")).rows,
     extras: (await c.query("SELECT id,product_id,name,price,is_available FROM product_extras ORDER BY display_order,name")).rows,
+    groups: (await c.query("SELECT id,product_id,name,is_required FROM product_options ORDER BY display_order")).rows,
+    values: (await c.query("SELECT id,option_id,label,price_delta,is_available FROM product_option_values ORDER BY display_order")).rows,
   }));
   const s = esc(r.slug);
   const form = (action: string, id: string, inner: string, style = "display:inline") => `
@@ -368,6 +390,23 @@ export async function proCatalog(env: Env, restaurantId: string, r: any, cfg: an
         ${btn("Ajouter")}`, "display:block;margin-top:16px")}
     </details>`).join("");
 
+  const options = d.products.map((p: any) => `
+    <details class="card" style="margin-bottom:12px;padding:16px"><summary><strong>${esc(p.name)}</strong></summary>
+      ${d.groups.filter((g: any) => g.product_id === p.id).map((g: any) => `
+        <h3 style="margin-top:16px">${esc(g.name)}${g.is_required ? " (obligatoire)" : ""}</h3>
+        ${d.values.filter((v: any) => v.option_id === g.id).map((v: any) => `
+          <p style="margin-top:8px">${esc(v.label)} · +${Number(v.price_delta).toLocaleString("fr-FR")} FCFA
+          ${form("toggle-value", v.id, btn(v.is_available ? "Masquer" : "Afficher"))}</p>`).join("")}
+        ${form("add-value", g.id, `
+          <div class="form-group"><label>Nouveau choix</label><input name="name" required maxlength="80" placeholder="Grande"></div>
+          <div class="form-group"><label>Prix en plus (FCFA)</label><input name="price" type="number" min="0" step="1" value="0" required></div>
+          ${btn("Ajouter le choix")}`, "display:block;margin-top:8px")}`).join("")}
+      ${form("add-option", p.id, `
+        <div class="form-group"><label>Nouveau groupe</label><input name="name" required maxlength="80" placeholder="Taille"></div>
+        <p><label><input type="checkbox" name="required" value="1"> Choix obligatoire</label></p>
+        ${btn("Créer le groupe")}`, "display:block;margin-top:20px")}
+    </details>`).join("");
+
   const body = `
     <section class="section"><div class="container" style="max-width:640px">
       <p><a href="/${s}/proprietaire">Tableau de bord</a> · <a href="/${s}/proprietaire/menu">Plats</a> · <a href="/${s}/proprietaire/reservations">Réservations</a></p>
@@ -376,6 +415,8 @@ export async function proCatalog(env: Env, restaurantId: string, r: any, cfg: an
       <h2 style="margin:24px 0 12px">Catégories</h2>
       ${categories}
       ${form("add-category", "", `<div class="form-group"><label>Nouvelle catégorie</label><input name="name" required maxlength="80"></div>${btn("Ajouter")}`, "display:block")}
+      <h2 style="margin:32px 0 12px">Options (taille, cuisson…)</h2>
+      ${options}
       <h2 style="margin:32px 0 12px">Suppléments par plat</h2>
       ${extras}
     </div></section>`;
