@@ -165,6 +165,16 @@ function readChoices(raw: unknown): string[] {
   return ids;
 }
 
+// La RLS limite la recherche au restaurant courant
+export async function findTable(c: Client, code: string): Promise<string | null> {
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(code)) return null;
+  const r = await c.query(
+    "SELECT t.table_number FROM table_qr_codes q JOIN restaurant_tables t ON t.id=q.table_id WHERE q.code=$1 AND q.is_active=true AND t.is_active=true LIMIT 1",
+    [code]
+  );
+  return r.rows[0]?.table_number ?? null;
+}
+
 export async function createOrder(env: Env, slug: string, b: any) {
   const id = await rid(env, slug);
   if (!id) throw new Error("restaurant_not_found");
@@ -172,11 +182,12 @@ export async function createOrder(env: Env, slug: string, b: any) {
   if (!items.length) throw new Error("empty_order");
   if (items.length > 50) throw new Error("too_many_items");
 
-  const type = ["dine_in", "takeaway", "delivery"].includes(b.order_type) ? b.order_type : "dine_in";
-  // Commande à table (QR code) : le numéro de table remplace le nom
-  const tableText = String(b.table_number ?? "");
-  const table = type === "dine_in" && /^[0-9]{1,3}$/.test(tableText) ? Number(tableText) : 0;
-  const name = table ? "Table " + table : clean(b.customer_name, 120);
+  // À table : le code vient du cookie posé au scan, jamais d'un numéro envoyé par le navigateur
+  const atTable = b.at_table === true;
+  const qrCode = atTable ? String(b.qr_code ?? "") : "";
+  if (atTable && !qrCode) throw new Error("table_expired");
+  const type = !atTable && ["dine_in", "takeaway", "delivery"].includes(b.order_type) ? b.order_type : "dine_in";
+  const name = clean(b.customer_name, 120);
   const phone = clean(b.customer_phone, 40);
   const address = clean(b.delivery_address, 400);
   if (type !== "dine_in" && (!name || !phone)) throw new Error("missing_contact");
@@ -210,6 +221,13 @@ export async function createOrder(env: Env, slug: string, b: any) {
       "SELECT id,name,price,product_id FROM product_extras WHERE is_available=true AND product_id = ANY($1::uuid[])",
       ids
     )).rows;
+
+    let customer = name;
+    if (atTable) {
+      const table = await findTable(c, qrCode);
+      if (!table) throw new Error("invalid_table");
+      customer = "Table " + table;
+    }
 
     let subtotal = 0;
     const finalized = lines.map((l) => {
@@ -251,7 +269,7 @@ export async function createOrder(env: Env, slug: string, b: any) {
       [
         id,
         newReference(),
-        name,
+        customer,
         phone,
         type,
         type === "delivery" ? address : null,
