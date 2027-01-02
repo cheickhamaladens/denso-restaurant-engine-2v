@@ -1,7 +1,7 @@
 // DENSO : commande à table, plats, réservations, catalogue
 import { layout } from "./ui";
 import { themeFromRestaurant, esc } from "./design";
-import { Env, withDb } from "./db";
+import { Env, withDb, findTable } from "./db";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const J = (v: any) => JSON.stringify(v).replace(/</g, "\\u003c");
@@ -10,11 +10,11 @@ const J = (v: any) => JSON.stringify(v).replace(/</g, "\\u003c");
 export function checkoutPage(r: any, cfg: any, tableCookie?: string): string {
   const t = themeFromRestaurant(r);
   const s = r.slug;
-  const table = /^[0-9]{1,3}$/.test(tableCookie || "") ? Number(tableCookie) : 0;
+  const table = String(tableCookie || "").slice(0, 20);
 
   // Avec un QR code : ni nom, ni téléphone, ni adresse
   const fields = table
-    ? `<p style="margin-bottom:20px"><strong>Table ${table}</strong></p>`
+    ? `<p style="margin-bottom:20px"><strong>Table ${esc(table)}</strong></p>`
     : `
           <div class="form-group"><label>Type de commande</label>
             <select name="t">
@@ -42,7 +42,7 @@ export function checkoutPage(r: any, cfg: any, tableCookie?: string): string {
     </section>`;
 
   const script = `(function(){
-    var table=${table};
+    var atTable=${table ? "true" : "false"};
     var cart=[];
     try{cart=JSON.parse(localStorage.getItem('denso_cart')||'[]');}catch(e){}
     var sum=document.getElementById('order-summary');
@@ -78,7 +78,7 @@ export function checkoutPage(r: any, cfg: any, tableCookie?: string): string {
       document.getElementById('l-name').textContent=away?'Nom *':'Nom (facultatif)';
       f.n.required=away;f.p.required=away;f.a.required=type==='delivery';
     }
-    if(!table){f.t.addEventListener('change',adapt);adapt();}
+    if(!atTable){f.t.addEventListener('change',adapt);adapt();}
 
     function value(name){return f[name]?f[name].value:'';}
     function retry(message){alert(message);btn.disabled=false;btn.textContent='Confirmer la commande';}
@@ -88,8 +88,8 @@ export function checkoutPage(r: any, cfg: any, tableCookie?: string): string {
       btn.disabled=true;btn.textContent='Envoi...';
       var payload={
         restaurant_slug:${J(s)},
-        table_number:table||null,
-        order_type:table?'dine_in':value('t'),
+        at_table:atTable,
+        order_type:atTable?'dine_in':value('t'),
         customer_name:value('n'),
         customer_phone:value('p'),
         delivery_address:value('a'),
@@ -422,4 +422,145 @@ export async function proCatalog(env: Env, restaurantId: string, r: any, cfg: an
     </div></section>`;
 
   return layout({ title: "Catalogue · " + r.name, r, cfg, theme: themeFromRestaurant(r), slug: r.slug, body });
+}
+
+// ===== tables et QR codes =====
+export async function scanTable(env: Env, restaurantId: string, code: string): Promise<string | null> {
+  return await withDb(env, restaurantId, async (c) => {
+    const table = await findTable(c, code);
+    if (table) await c.query("UPDATE table_qr_codes SET scan_count=scan_count+1 WHERE code=$1", [code]);
+    return table;
+  });
+}
+
+export async function tableFromCode(env: Env, restaurantId: string, code: string): Promise<string | null> {
+  if (!code) return null;
+  return await withDb(env, restaurantId, (c) => findTable(c, code));
+}
+
+const TABLE_MESSAGES: Record<string, string> = {
+  ok: "Modification enregistrée.",
+  number: "Le numéro de table doit contenir 1 à 3 chiffres.",
+  duplicate: "Cette table existe déjà.",
+  name: "Le nom de la zone est obligatoire.",
+  missing: "Élément introuvable.",
+};
+
+function newCode(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+export async function saveTable(env: Env, restaurantId: string, f: FormData): Promise<string> {
+  const action = String(f.get("action") ?? "");
+  const id = String(f.get("id") ?? "");
+  const name = String(f.get("name") ?? "").trim().slice(0, 60);
+  const zone = String(f.get("zone") ?? "");
+
+  return await withDb(env, restaurantId, async (c) => {
+    const insertCode = (tableId: string) => c.query(
+      "INSERT INTO table_qr_codes (restaurant_id,table_id,code) VALUES ($1,$2,$3)",
+      [restaurantId, tableId, newCode()]
+    );
+    if (action === "add-zone") {
+      if (!name) return "name";
+      await c.query("INSERT INTO restaurant_zones (restaurant_id,name) VALUES ($1,$2)", [restaurantId, name]);
+      return "ok";
+    }
+    if (action === "add-table") {
+      const number = String(f.get("number") ?? "").trim();
+      const capacity = Math.max(1, Math.min(50, Math.floor(Number(f.get("capacity")) || 4)));
+      if (!/^[0-9]{1,3}$/.test(number)) return "number";
+      if ((await c.query("SELECT id FROM restaurant_tables WHERE table_number=$1", [number])).rows.length) return "duplicate";
+      if (zone && (!UUID_RE.test(zone) || !(await c.query("SELECT id FROM restaurant_zones WHERE id=$1", [zone])).rows.length)) return "missing";
+      const t = await c.query(
+        "INSERT INTO restaurant_tables (restaurant_id,zone_id,table_number,capacity) VALUES ($1,$2,$3,$4) RETURNING id",
+        [restaurantId, zone || null, number, capacity]
+      );
+      await insertCode(t.rows[0].id);
+      return "ok";
+    }
+    if (!UUID_RE.test(id)) return "missing";
+    if (!(await c.query("SELECT id FROM restaurant_tables WHERE id=$1", [id])).rows.length) return "missing";
+    if (action === "toggle-table") {
+      await c.query("UPDATE restaurant_tables SET is_active=NOT is_active WHERE id=$1", [id]);
+      return "ok";
+    }
+    if (action === "new-code") {
+      await c.query("UPDATE table_qr_codes SET is_active=false WHERE table_id=$1", [id]);
+      await insertCode(id);
+      return "ok";
+    }
+    return "missing";
+  });
+}
+
+export async function proTables(env: Env, restaurantId: string, r: any, cfg: any, msg: string | null): Promise<string> {
+  const d = await withDb(env, restaurantId, async (c) => ({
+    zones: (await c.query("SELECT id,name FROM restaurant_zones ORDER BY display_order,name")).rows,
+    tables: (await c.query(
+      "SELECT t.id,t.table_number,t.capacity,t.is_active,z.name AS zone,EXISTS(SELECT 1 FROM table_qr_codes q WHERE q.table_id=t.id AND q.is_active=true) AS has_code FROM restaurant_tables t LEFT JOIN restaurant_zones z ON z.id=t.zone_id ORDER BY length(t.table_number),t.table_number"
+    )).rows,
+  }));
+  const s = esc(r.slug);
+  const action = `/${s}/proprietaire/tables`;
+  const button = (id: string, name: string, label: string, confirmText = "") => `
+    <form method="post" action="${action}" style="display:inline"${confirmText ? ` onsubmit="return confirm('${confirmText}')"` : ""}>
+      <input type="hidden" name="action" value="${name}"><input type="hidden" name="id" value="${esc(id)}">
+      <button class="btn btn-sm btn-outline">${label}</button>
+    </form>`;
+
+  const list = d.tables.map((t: any) => `
+    <div class="card" style="margin-bottom:12px"><div class="card-body">
+      <h3>Table ${esc(t.table_number)}</h3>
+      <p>${Number(t.capacity)} places${t.zone ? " · " + esc(t.zone) : ""} · ${t.is_active ? "Active" : "Désactivée"}</p>
+      <div>
+        ${t.has_code ? `<a class="btn btn-sm" href="${action}/qr/${esc(t.id)}">Voir le QR code</a>` : ""}
+        ${button(t.id, "new-code", t.has_code ? "Changer le code" : "Créer le QR code", t.has_code ? "L’ancien QR imprimé ne marchera plus. Continuer ?" : "")}
+        ${button(t.id, "toggle-table", t.is_active ? "Désactiver" : "Activer")}
+      </div>
+    </div></div>`).join("");
+
+  const body = `
+    <section class="section"><div class="container" style="max-width:640px">
+      <p><a href="/${s}/proprietaire">Tableau de bord</a> · <a href="/${s}/proprietaire/menu">Plats</a> · <a href="/${s}/proprietaire/commandes">Commandes</a></p>
+      <h1>Tables et QR codes</h1>
+      ${msg && TABLE_MESSAGES[msg] ? `<div class="alert ${msg === "ok" ? "alert-success" : "alert-error"}" style="margin:16px 0">${TABLE_MESSAGES[msg]}</div>` : ""}
+      <form method="post" action="${action}" style="margin:20px 0">
+        <input type="hidden" name="action" value="add-table">
+        <div class="form-group"><label>Numéro de table *</label><input name="number" inputmode="numeric" required maxlength="3"></div>
+        <div class="form-group"><label>Places</label><input name="capacity" type="number" min="1" max="50" value="4"></div>
+        <div class="form-group"><label>Zone</label><select name="zone"><option value="">Aucune</option>
+          ${d.zones.map((z: any) => `<option value="${esc(z.id)}">${esc(z.name)}</option>`).join("")}</select></div>
+        <button class="btn btn-block">Ajouter la table</button>
+      </form>
+      ${list}
+      <form method="post" action="${action}" style="margin-top:32px">
+        <input type="hidden" name="action" value="add-zone">
+        <div class="form-group"><label>Nouvelle zone (terrasse, salle…)</label><input name="name" required maxlength="60"></div>
+        <button class="btn btn-sm btn-outline">Ajouter la zone</button>
+      </form>
+    </div></section>`;
+
+  return layout({ title: "Tables · " + r.name, r, cfg, theme: themeFromRestaurant(r), slug: r.slug, body });
+}
+
+// Page à imprimer ; le QR est dessiné dans le navigateur
+export async function qrPage(env: Env, restaurantId: string, r: any, tableId: string, origin: string): Promise<string | null> {
+  if (!UUID_RE.test(tableId)) return null;
+  const row = await withDb(env, restaurantId, async (c) =>
+    (await c.query(
+      "SELECT t.table_number,q.code FROM restaurant_tables t JOIN table_qr_codes q ON q.table_id=t.id WHERE t.id=$1 AND q.is_active=true LIMIT 1",
+      [tableId]
+    )).rows[0]
+  );
+  if (!row) return null;
+  const link = `${origin}/${r.slug}/t/${row.code}`;
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QR table ${esc(row.table_number)}</title>
+<style>body{font-family:system-ui,sans-serif;text-align:center;padding:24px;background:#fff;color:#111}#qr svg{width:min(80vw,320px);height:auto}p{word-break:break-all;font-size:12px;color:#555}button,a{font-size:16px;padding:12px 20px;margin:6px;display:inline-block}@media print{button,a,p{display:none}}</style></head>
+<body><h1>${esc(r.name)}</h1><h2>Table ${esc(row.table_number)}</h2><div id="qr">Chargement du QR code…</div><h3>Scannez pour commander</h3>
+<p>${esc(link)}</p><button onclick="window.print()">Imprimer</button><a href="/${esc(r.slug)}/proprietaire/tables">Retour</a>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>(function(){var box=document.getElementById('qr');if(typeof qrcode!=='function'){box.textContent='QR indisponible : vérifiez la connexion puis rechargez.';return;}var q=qrcode(0,'M');q.addData(${J(link)});q.make();box.innerHTML=q.createSvgTag({cellSize:8,margin:32,scalable:true});})();</script>
+</body></html>`;
 }
