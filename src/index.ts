@@ -13,7 +13,7 @@ import {
 import { loginPage } from "./pages-login";
 import {
   checkoutPage, proMenuAdmin, saveProduct, proReservations, saveReservation,
-  proCatalog, saveCatalog,
+  proCatalog, saveCatalog, scanTable, tableFromCode, saveTable, proTables, qrPage,
 } from "./features";
 
 // Statuts que chaque métier a le droit de demander
@@ -47,7 +47,7 @@ function isPrivatePath(path: string): boolean {
   return (
     path === "/login" || path === "/logout" || path === "/denso" ||
     path.startsWith("/api/") ||
-    ["proprietaire", "cuisine", "service", "suivi", "commande"].includes(parts[1] || "")
+    ["proprietaire", "cuisine", "service", "suivi", "commande", "t"].includes(parts[1] || "")
   );
 }
 
@@ -94,7 +94,12 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
   // ---------- API publique ----------
   if (path === "/api/health") return await health(env);
-  if (path === "/api/orders" && m === "POST") return await createOrderApi(env, await req.json());
+  if (path === "/api/orders" && m === "POST") {
+    const body: any = await req.json();
+    // Le code de table vient uniquement du cookie
+    body.qr_code = parseCookies(req)["denso_qr_" + String(body.restaurant_slug || "")] || "";
+    return await createOrderApi(env, body);
+  }
   if (path === "/api/reservations" && m === "POST") return await createResApi(env, await req.json());
 
   // ---------- Diagnostic : admin DENSO uniquement ----------
@@ -149,13 +154,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
   if (parts[1] === "menu" && parts.length === 2) {
     const d = await menu(env, slug);
-    const res = H(menuPage(r, cfg, d.categories, d.products));
-    // Le QR code ouvre /menu?table=N : on retient la table pendant 3 heures
-    const table = url.searchParams.get("table") || "";
-    if (/^[0-9]{1,3}$/.test(table)) {
-      res.headers.append("set-cookie", `denso_table=${table}; Path=/${r.slug}; Max-Age=10800; HttpOnly; Secure; SameSite=Lax`);
-    }
-    return res;
+    return H(menuPage(r, cfg, d.categories, d.products));
   }
 
   if (parts[1] === "menu" && parts[2]) {
@@ -165,7 +164,16 @@ async function handle(req: Request, env: Env): Promise<Response> {
   }
 
   if (parts[1] === "panier") return H(cartPage(r, cfg));
-  if (parts[1] === "commande") return H(checkoutPage(r, cfg, parseCookies(req)["denso_table"]));
+  if (parts[1] === "commande") {
+    const table = await tableFromCode(env, b.id, parseCookies(req)["denso_qr_" + r.slug] || "");
+    return H(checkoutPage(r, cfg, table || ""));
+  }
+
+  // Scan d'un QR code de table
+  if (parts[1] === "t" && parts[2]) {
+    if (!(await scanTable(env, b.id, parts[2]))) return H(notFound(), 404);
+    return redirectTo(`/${r.slug}/menu`, `denso_qr_${r.slug}=${parts[2]}; Path=/; Max-Age=10800; HttpOnly; Secure; SameSite=Lax`);
+  }
 
   if (parts[1] === "suivi" && parts[2]) {
     const o = await order(env, slug, parts[2]);
@@ -202,6 +210,17 @@ async function handle(req: Request, env: Env): Promise<Response> {
         return redirectTo(`/${r.slug}/proprietaire/catalogue?msg=${result}`);
       }
       return H(await proCatalog(env, b.id, r, cfg, url.searchParams.get("msg")));
+    }
+    if (parts[2] === "tables") {
+      if (parts[3] === "qr" && parts[4]) {
+        const page = await qrPage(env, b.id, r, parts[4], url.origin);
+        return page ? H(page) : H(notFound(), 404);
+      }
+      if (m === "POST") {
+        const result = await saveTable(env, b.id, await req.formData());
+        return redirectTo(`/${r.slug}/proprietaire/tables?msg=${result}`);
+      }
+      return H(await proTables(env, b.id, r, cfg, url.searchParams.get("msg")));
     }
     if (parts[2] === "commandes") return H(proOrdersPage(r, cfg, await orders(env, slug)));
     return H(notFound(), 404);
