@@ -87,7 +87,7 @@ export async function product(env: Env, slug: string, ps: string) {
     if (!p.rows.length) return { product: null, options: [], extras: [] };
     const prod = p.rows[0];
     const opts = await c.query(
-      "SELECT po.id,po.name,po.is_required,po.min_select,po.max_select,COALESCE(json_agg(json_build_object('id',pov.id,'label',pov.label,'price_delta',pov.price_delta) ORDER BY pov.display_order) FILTER (WHERE pov.id IS NOT NULL),'[]') AS values FROM product_options po LEFT JOIN product_option_values pov ON pov.option_id=po.id WHERE po.product_id=$1 GROUP BY po.id ORDER BY po.display_order",
+      "SELECT po.id,po.name,po.is_required,po.min_select,po.max_select,COALESCE(json_agg(json_build_object('id',pov.id,'label',pov.label,'price_delta',pov.price_delta) ORDER BY pov.display_order) FILTER (WHERE pov.id IS NOT NULL),'[]') AS values FROM product_options po LEFT JOIN product_option_values pov ON pov.option_id=po.id AND pov.is_available=true WHERE po.product_id=$1 GROUP BY po.id HAVING count(pov.id) > 0 ORDER BY po.display_order",
       [prod.id]
     );
     const extras = await c.query(
@@ -156,6 +156,15 @@ function newReference(): string {
 
 const clean = (v: unknown, max: number): string => String(v ?? "").trim().slice(0, max);
 
+// Un format d'options inconnu est refusé, jamais ignoré en silence
+function readChoices(raw: unknown): string[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > 40) throw new Error("invalid_option");
+  const ids = raw.map((x) => (typeof x === "string" ? x.toLowerCase() : ""));
+  if (ids.some((x) => !UUID_RE.test(x)) || new Set(ids).size !== ids.length) throw new Error("invalid_option");
+  return ids;
+}
+
 export async function createOrder(env: Env, slug: string, b: any) {
   const id = await rid(env, slug);
   if (!id) throw new Error("restaurant_not_found");
@@ -176,9 +185,7 @@ export async function createOrder(env: Env, slug: string, b: any) {
   const lines = items.map((i) => ({
     pid: String(i?.product_id || i?.id || "").toLowerCase(),
     qty: Math.max(1, Math.min(99, Math.floor(Number(i?.qty ?? i?.quantity) || 1))),
-    chosen: [...new Set<string>(
-      (Array.isArray(i?.options) ? i.options.slice(0, 40) : []).map((x: unknown) => String(x).toLowerCase())
-    )],
+    chosen: readChoices(i?.options),
     note: clean(i?.note, 300),
   }));
   if (lines.some((l) => !UUID_RE.test(l.pid))) throw new Error("invalid_item");
@@ -192,11 +199,11 @@ export async function createOrder(env: Env, slug: string, b: any) {
     // Prix des options et suppléments : lus dans la base, jamais dans le navigateur
     const ids = [lines.map((l) => l.pid)];
     const values = (await c.query(
-      "SELECT v.id,v.label AS name,v.price_delta AS price,po.id AS option_id,po.product_id FROM product_option_values v JOIN product_options po ON po.id=v.option_id WHERE po.product_id = ANY($1::uuid[])",
+      "SELECT v.id,v.label AS name,v.price_delta AS price,po.id AS option_id,po.product_id FROM product_option_values v JOIN product_options po ON po.id=v.option_id WHERE v.is_available=true AND po.product_id = ANY($1::uuid[])",
       ids
     )).rows;
-    const required = (await c.query(
-      "SELECT id,product_id FROM product_options WHERE is_required=true AND product_id = ANY($1::uuid[])",
+    const groups = (await c.query(
+      "SELECT id,product_id,is_required,min_select,max_select FROM product_options WHERE product_id = ANY($1::uuid[])",
       ids
     )).rows;
     const extras = (await c.query(
@@ -210,7 +217,7 @@ export async function createOrder(env: Env, slug: string, b: any) {
       // On refuse toute la commande au lieu d'oublier un plat en silence
       if (!found) throw new Error("item_unavailable");
 
-      const usedGroups = new Set<string>();
+      const picks = new Map<string, number>();
       const labels: string[] = [];
       let unit = Number(found.base_price);
       for (const choice of l.chosen) {
@@ -219,14 +226,18 @@ export async function createOrder(env: Env, slug: string, b: any) {
         const picked = value || extra;
         if (!picked) throw new Error("invalid_option");
         if (value) {
-          if (usedGroups.has(value.option_id)) throw new Error("invalid_option");
-          usedGroups.add(value.option_id);
+          picks.set(value.option_id, (picks.get(value.option_id) || 0) + 1);
         }
         unit += Number(picked.price) || 0;
         labels.push(picked.name);
       }
-      if (required.some((r) => r.product_id === found.id && !usedGroups.has(r.id))) {
-        throw new Error("missing_required_option");
+      // Minimum et maximum de chaque groupe ayant au moins un choix disponible
+      for (const g of groups) {
+        if (g.product_id !== found.id || !values.some((v) => v.option_id === g.id)) continue;
+        const count = picks.get(g.id) || 0;
+        const min = g.is_required ? Math.max(1, Number(g.min_select) || 0) : count ? Number(g.min_select) || 0 : 0;
+        if (count < min) throw new Error("missing_required_option");
+        if (count > Math.max(1, Number(g.max_select) || 0)) throw new Error("invalid_option");
       }
 
       subtotal += unit * l.qty;
